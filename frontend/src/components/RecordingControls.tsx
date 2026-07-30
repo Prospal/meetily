@@ -3,13 +3,14 @@
 import { invoke } from '@tauri-apps/api/core';
 import { appDataDir } from '@tauri-apps/api/path';
 import { useCallback, useEffect, useState, useRef } from 'react';
-import { Play, Pause, Square, Mic, AlertCircle, X } from 'lucide-react';
+import { Play, Pause, Square, Mic, MicOff, AlertCircle, X } from 'lucide-react';
 import { ProcessRequest, SummaryResponse } from '@/types/summary';
 import { listen } from '@tauri-apps/api/event';
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import Analytics from '@/lib/analytics';
 import { useRecordingState } from '@/contexts/RecordingStateContext';
+import { useConfig } from '@/contexts/ConfigContext';
 
 interface RecordingControlsProps {
   isRecording: boolean;
@@ -44,6 +45,22 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
   // Use global recording state context for pause state (syncs with tray operations)
   const recordingState = useRecordingState();
   const isPaused = recordingState.isPaused;
+
+  // Microphone capture intent (persisted preference / per-recording choice)
+  const { captureMicrophone, setCaptureMicrophone } = useConfig();
+
+  // What the Rust backend ACTUALLY resolved, reported by the recording-started
+  // event. Null until an event arrives. The live indicator prefers this over the
+  // intent above so it can never claim the mic is off while a stream is open.
+  const [micActuallyActive, setMicActuallyActive] = useState<boolean | null>(null);
+
+  // Drop the resolved state when recording ends so a stale value can never leak
+  // into the next session's indicator.
+  useEffect(() => {
+    if (!isRecording) {
+      setMicActuallyActive(null);
+    }
+  }, [isRecording]);
 
   const [showPlayback, setShowPlayback] = useState(false);
   const [recordingPath, setRecordingPath] = useState<string | null>(null);
@@ -307,6 +324,21 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
           } */
         });
 
+        // Recording-started listener - records which devices the backend actually
+        // opened, so the mic indicator reflects resolved state rather than intent.
+        const recordingStartedUnsubscribe = await listen('recording-started', (event) => {
+          const payload = event.payload as { microphoneActive?: boolean } | null;
+          if (payload && typeof payload.microphoneActive === 'boolean') {
+            setMicActuallyActive(payload.microphoneActive);
+            console.log(
+              `Backend resolved microphone: ${payload.microphoneActive ? 'ACTIVE' : 'OFF (system audio only)'}`
+            );
+          } else {
+            // Older/other emit sites omit the field; fall back to the intent.
+            setMicActuallyActive(null);
+          }
+        });
+
         // Pause/Resume events are now handled by RecordingStateContext
         // No need for duplicate listeners here
 
@@ -319,6 +351,7 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
         unsubscribes = [
           transcriptErrorUnsubscribe,
           transcriptionErrorUnsubscribe,
+          recordingStartedUnsubscribe,
           speechDetectedUnsubscribe
         ];
         console.log('Recording event listeners set up successfully');
@@ -339,9 +372,62 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
     };
   }, [onRecordingStop, onTranscriptionError]);
 
+  // Live mic state: prefer what the backend actually resolved; fall back to intent.
+  const micIsOn = micActuallyActive ?? captureMicrophone;
+
   return (
     <TooltipProvider>
       <div className="flex flex-col space-y-2">
+        {/* Microphone capture control.
+            Before recording this is a toggle, so the choice is visible at the
+            moment you start rather than buried in settings. While recording it
+            becomes a read-only badge driven by the backend's resolved state. */}
+        {!isRecording ? (
+          <div className="flex justify-center">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={!captureMicrophone}
+                  aria-label="Record system audio only, without the microphone"
+                  onClick={() => {
+                    const systemOnlyNext = captureMicrophone;
+                    Analytics.trackButtonClick(
+                      systemOnlyNext ? 'system_audio_only_on' : 'system_audio_only_off',
+                      'recording_controls'
+                    );
+                    setCaptureMicrophone(!captureMicrophone);
+                  }}
+                  disabled={isStarting || isValidatingModel || isProcessing}
+                  className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium shadow-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                    captureMicrophone
+                      ? 'bg-white text-gray-600 hover:bg-gray-50'
+                      : 'bg-amber-100 text-amber-900 hover:bg-amber-200'
+                  }`}
+                >
+                  {captureMicrophone ? <Mic size={13} /> : <MicOff size={13} />}
+                  {captureMicrophone ? 'Mic + system audio' : 'System audio only'}
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>
+                <p className="max-w-[240px]">
+                  {captureMicrophone
+                    ? 'Your microphone will be recorded. Click to record system audio only.'
+                    : 'Your microphone will NOT be recorded — only audio played by this computer. Click to record your mic again.'}
+                </p>
+              </TooltipContent>
+            </Tooltip>
+          </div>
+        ) : !micIsOn ? (
+          <div className="flex justify-center">
+            <div className="flex items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1 text-xs font-medium text-amber-900 shadow-sm">
+              <MicOff size={13} />
+              Mic off — system audio only
+            </div>
+          </div>
+        ) : null}
+
         <div className="flex items-center space-x-2 bg-white rounded-full shadow-lg px-4 py-2">
           {isProcessing && !isParentProcessing ? (
             <div className="flex items-center space-x-2">

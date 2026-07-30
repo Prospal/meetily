@@ -311,19 +311,25 @@ pub async fn start_recording_with_devices<R: Runtime>(
     mic_device_name: Option<String>,
     system_device_name: Option<String>,
 ) -> Result<(), String> {
-    start_recording_with_devices_and_meeting(app, mic_device_name, system_device_name, None).await
+    start_recording_with_devices_and_meeting(app, mic_device_name, system_device_name, None, None)
+        .await
 }
 
 /// Start recording with specific devices and optional meeting name
+///
+/// `capture_microphone` is the single source of truth for whether a microphone
+/// stream is opened. `None` defers to the stored preference. Device *names* never
+/// control this: a `None` name means "resolve the system default device".
 pub async fn start_recording_with_devices_and_meeting<R: Runtime>(
     app: AppHandle<R>,
     mic_device_name: Option<String>,
     system_device_name: Option<String>,
     meeting_name: Option<String>,
+    capture_microphone: Option<bool>,
 ) -> Result<(), String> {
     info!(
-        "Starting recording with specific devices: mic={:?}, system={:?}, meeting={:?}",
-        mic_device_name, system_device_name, meeting_name
+        "Starting recording with specific devices: mic={:?}, system={:?}, meeting={:?}, capture_microphone={:?}",
+        mic_device_name, system_device_name, meeting_name, capture_microphone
     );
 
     let engine_lifecycle_guard = super::common::acquire_engine_lifecycle_lock().await;
@@ -352,22 +358,94 @@ pub async fn start_recording_with_devices_and_meeting<R: Runtime>(
     }
     info!("✅ Transcription model validation passed");
 
-    // Parse devices
-    let mic_device = if let Some(ref name) = mic_device_name {
+    // Load preferences once: they supply auto_save and the fallback microphone policy.
+    let prefs = match super::recording_preferences::load_recording_preferences(&app).await {
+        Ok(prefs) => prefs,
+        Err(e) => {
+            warn!("Failed to load recording preferences, using defaults: {}", e);
+            super::recording_preferences::RecordingPreferences::default()
+        }
+    };
+
+    // An explicit per-recording choice wins; otherwise use the stored preference.
+    let capture_microphone = capture_microphone.unwrap_or(prefs.capture_microphone);
+
+    // ========================================================================
+    // MICROPHONE RESOLUTION: capture flag → named device → system default
+    // ========================================================================
+    // `capture_microphone == false` is the ONLY path to a mic-less recording.
+    // A `None` device name means "use the system default", never "no microphone" —
+    // conflating those two is what previously let the "Default" dropdown option
+    // silently disable capture.
+    let mic_device = if !capture_microphone {
+        info!("🎤 Microphone capture DISABLED for this recording (system audio only)");
+        None
+    } else if let Some(ref name) = mic_device_name {
+        info!("🎤 Using requested microphone: '{}'", name);
         Some(Arc::new(parse_audio_device(name).map_err(|e| {
             format!("Invalid microphone device '{}': {}", name, e)
         })?))
     } else {
-        None
+        info!("🎤 No microphone specified, resolving system default");
+        match default_input_device() {
+            Ok(device) => {
+                info!("✅ Using default microphone: '{}'", device.name);
+                Some(Arc::new(device))
+            }
+            Err(e) => {
+                error!("❌ No default microphone available");
+                return Err(format!(
+                    "No microphone device available: {}. To record without a microphone, \
+                     enable system-audio-only mode.",
+                    e
+                ));
+            }
+        }
     };
 
+    // ========================================================================
+    // SYSTEM AUDIO RESOLUTION: named device → system default → none
+    // ========================================================================
     let system_device = if let Some(ref name) = system_device_name {
+        info!("🔊 Using requested system audio device: '{}'", name);
         Some(Arc::new(parse_audio_device(name).map_err(|e| {
             format!("Invalid system device '{}': {}", name, e)
         })?))
     } else {
-        None
+        info!("🔊 No system audio device specified, resolving system default");
+        match default_output_device() {
+            Ok(device) => {
+                info!("✅ Using default system audio: '{}'", device.name);
+                Some(Arc::new(device))
+            }
+            Err(e) => {
+                warn!("No default system audio available: {}", e);
+                None
+            }
+        }
     };
+
+    // Snapshot what was ACTUALLY resolved, before the devices are moved into the
+    // manager. The UI reports these rather than the requested preference, so the
+    // "microphone off" indicator reflects reality even if resolution fell back.
+    let resolved_mic_name = mic_device.as_ref().map(|d| d.name.clone());
+    let resolved_system_name = system_device.as_ref().map(|d| d.name.clone());
+    info!(
+        "🎧 Resolved capture devices — microphone: {:?}, system audio: {:?}",
+        resolved_mic_name, resolved_system_name
+    );
+
+    // With the microphone off, system audio is the only source. Refuse to start
+    // rather than silently record nothing.
+    if !capture_microphone && system_device.is_none() {
+        error!("❌ System-audio-only mode requested but no system audio device is available");
+        return Err(
+            "System-audio-only mode is enabled, but no system audio device is available. \
+             Recording would capture nothing. Select a system audio device or re-enable \
+             the microphone."
+                .to_string(),
+        );
+    }
 
     // Async-first approach for custom devices - no more blocking operations!
     info!("🚀 Starting async recording initialization with custom devices");
@@ -375,17 +453,9 @@ pub async fn start_recording_with_devices_and_meeting<R: Runtime>(
     // Create new recording manager
     let mut manager = RecordingManager::new();
 
-    // Load recording preferences to check auto_save setting
-    let auto_save = match super::recording_preferences::load_recording_preferences(&app).await {
-        Ok(prefs) => {
-            info!("📋 Loaded recording preferences: auto_save={}", prefs.auto_save);
-            prefs.auto_save
-        }
-        Err(e) => {
-            warn!("Failed to load recording preferences, defaulting to auto_save=true: {}", e);
-            true // Default to saving if preferences can't be loaded
-        }
-    };
+    // Preferences were loaded above during device resolution.
+    let auto_save = prefs.auto_save;
+    info!("📋 Recording preferences: auto_save={}", auto_save);
 
     // Always ensure a meeting name is set so incremental saver initializes
     let effective_meeting_name = meeting_name.clone().unwrap_or_else(|| {
@@ -465,9 +535,15 @@ pub async fn start_recording_with_devices_and_meeting<R: Runtime>(
     app.emit("recording-started", serde_json::json!({
         "message": "Recording started with custom devices and parallel processing",
         "devices": [
-            mic_device_name.unwrap_or_else(|| "Default Microphone".to_string()),
-            system_device_name.unwrap_or_else(|| "Default System Audio".to_string())
+            resolved_mic_name.clone().unwrap_or_else(|| "None (microphone off)".to_string()),
+            resolved_system_name.clone().unwrap_or_else(|| "None".to_string())
         ],
+        // Resolved truth, not the requested preference. The recording indicator
+        // reads microphoneActive so it cannot claim the mic is off while a mic
+        // stream is actually open.
+        "microphoneActive": resolved_mic_name.is_some(),
+        "microphoneDevice": resolved_mic_name,
+        "systemAudioDevice": resolved_system_name,
         "workers": 3
     })).map_err(|e| e.to_string())?;
 

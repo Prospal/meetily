@@ -55,6 +55,12 @@ interface ConfigContextType {
   selectedDevices: SelectedDevices;
   setSelectedDevices: (devices: SelectedDevices) => void;
 
+  // Whether the microphone is captured at all. false = system audio only.
+  // Deliberately separate from selectedDevices.micDevice: a null device means
+  // "use the system default mic", never "no mic".
+  captureMicrophone: boolean;
+  setCaptureMicrophone: (enabled: boolean) => void;
+
   // Language preference
   selectedLanguage: string;
   setSelectedLanguage: (lang: string) => void;
@@ -135,6 +141,25 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     micDevice: null,
     systemDevice: null
   });
+
+  // Microphone capture toggle. Defaults to true (normal mic + system recording);
+  // the stored preference overrides this once preferences load.
+  const [captureMicrophone, setCaptureMicrophoneState] = useState<boolean>(true);
+
+  // Persist the toggle so it survives restarts, then update local state.
+  // State is set optimistically so the UI stays responsive; a failed write is
+  // surfaced in the console rather than silently reverting the control.
+  const setCaptureMicrophone = useCallback(async (enabled: boolean) => {
+    setCaptureMicrophoneState(enabled);
+    try {
+      const prefs = await invoke<Record<string, unknown>>('get_recording_preferences');
+      await invoke('set_recording_preferences', {
+        preferences: { ...prefs, capture_microphone: enabled }
+      });
+    } catch (err) {
+      console.error('Failed to persist capture_microphone preference:', err);
+    }
+  }, []);
 
   // Language preference state
   const [selectedLanguage, setSelectedLanguage] = useState<string>(() => {
@@ -354,6 +379,11 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
           });
           console.log('Loaded device preferences:', prefs);
         }
+        // Loaded independently of the device guard above: the capture toggle is
+        // meaningful even when neither device has an explicit preference.
+        if (typeof prefs?.capture_microphone === 'boolean') {
+          setCaptureMicrophoneState(prefs.capture_microphone);
+        }
       } catch (error) {
         console.log('No device preferences found or failed to load:', error);
       }
@@ -493,6 +523,8 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     setTranscriptModelConfig,
     selectedDevices,
     setSelectedDevices,
+    captureMicrophone,
+    setCaptureMicrophone,
     selectedLanguage,
     setSelectedLanguage: handleSetSelectedLanguage,
     showConfidenceIndicator,
@@ -515,6 +547,8 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     updateProviderApiKey,
     transcriptModelConfig,
     selectedDevices,
+    captureMicrophone,
+    setCaptureMicrophone,
     selectedLanguage,
     handleSetSelectedLanguage,
     showConfidenceIndicator,

@@ -20,9 +20,22 @@ pub struct RecordingPreferences {
     pub preferred_mic_device: Option<String>,
     #[serde(default)]
     pub preferred_system_device: Option<String>,
+    /// Whether the microphone is captured at all.
+    ///
+    /// This is deliberately separate from `preferred_mic_device`: a `None` device
+    /// means "resolve the system default microphone", NOT "no microphone". Only
+    /// this flag can disable microphone capture. Defaults to `true` so existing
+    /// stored preferences (which predate this field) keep recording the mic.
+    #[serde(default = "default_capture_microphone")]
+    pub capture_microphone: bool,
     #[cfg(target_os = "macos")]
     #[serde(default)]
     pub system_audio_backend: Option<String>,
+}
+
+/// Serde default for [`RecordingPreferences::capture_microphone`].
+fn default_capture_microphone() -> bool {
+    true
 }
 
 impl Default for RecordingPreferences {
@@ -33,6 +46,7 @@ impl Default for RecordingPreferences {
             file_format: "mp4".to_string(),
             preferred_mic_device: None,
             preferred_system_device: None,
+            capture_microphone: default_capture_microphone(),
             #[cfg(target_os = "macos")]
             system_audio_backend: Some("coreaudio".to_string()),
         }
@@ -128,9 +142,9 @@ pub async fn load_recording_preferences<R: Runtime>(
         RecordingPreferences::default()
     };
 
-    info!("Loaded recording preferences: save_folder={:?}, auto_save={}, format={}, mic={:?}, system={:?}",
+    info!("Loaded recording preferences: save_folder={:?}, auto_save={}, format={}, mic={:?}, system={:?}, capture_microphone={}",
           prefs.save_folder, prefs.auto_save, prefs.file_format,
-          prefs.preferred_mic_device, prefs.preferred_system_device);
+          prefs.preferred_mic_device, prefs.preferred_system_device, prefs.capture_microphone);
     Ok(prefs)
 }
 
@@ -139,9 +153,9 @@ pub async fn save_recording_preferences<R: Runtime>(
     app: &AppHandle<R>,
     preferences: &RecordingPreferences,
 ) -> Result<()> {
-    info!("Saving recording preferences: save_folder={:?}, auto_save={}, format={}, mic={:?}, system={:?}",
+    info!("Saving recording preferences: save_folder={:?}, auto_save={}, format={}, mic={:?}, system={:?}, capture_microphone={}",
           preferences.save_folder, preferences.auto_save, preferences.file_format,
-          preferences.preferred_mic_device, preferences.preferred_system_device);
+          preferences.preferred_mic_device, preferences.preferred_system_device, preferences.capture_microphone);
 
     // Get or create store
     let store = app

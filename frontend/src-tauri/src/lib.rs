@@ -105,6 +105,7 @@ async fn start_recording<R: Runtime>(
         mic_device_name,
         system_device_name,
         meeting_name.clone(),
+        None, // defer to the stored capture_microphone preference
     )
     .await
     {
@@ -300,7 +301,8 @@ async fn start_recording_with_devices<R: Runtime>(
     mic_device_name: Option<String>,
     system_device_name: Option<String>,
 ) -> Result<(), String> {
-    start_recording_with_devices_and_meeting(app, mic_device_name, system_device_name, None).await
+    start_recording_with_devices_and_meeting(app, mic_device_name, system_device_name, None, None)
+        .await
 }
 
 #[tauri::command]
@@ -309,39 +311,29 @@ async fn start_recording_with_devices_and_meeting<R: Runtime>(
     mic_device_name: Option<String>,
     system_device_name: Option<String>,
     meeting_name: Option<String>,
+    capture_microphone: Option<bool>,
 ) -> Result<(), String> {
-    log_info!("🚀 CALLED start_recording_with_devices_and_meeting - Mic: {:?}, System: {:?}, Meeting: {:?}",
-             mic_device_name, system_device_name, meeting_name);
+    log_info!("🚀 CALLED start_recording_with_devices_and_meeting - Mic: {:?}, System: {:?}, Meeting: {:?}, CaptureMic: {:?}",
+             mic_device_name, system_device_name, meeting_name, capture_microphone);
 
     // Clone meeting_name for notification use later
     let meeting_name_for_notification = meeting_name.clone();
 
-    // Call the recording module functions that support meeting names
-    let recording_result = match (mic_device_name.clone(), system_device_name.clone()) {
-        (None, None) => {
-            log_info!(
-                "No devices specified, starting with defaults and meeting: {:?}",
-                meeting_name
-            );
-            audio::recording_commands::start_recording_with_meeting_name(app.clone(), meeting_name)
-                .await
-        }
-        _ => {
-            log_info!(
-                "Starting with specified devices: mic={:?}, system={:?}, meeting={:?}",
-                mic_device_name,
-                system_device_name,
-                meeting_name
-            );
-            audio::recording_commands::start_recording_with_devices_and_meeting(
-                app.clone(),
-                mic_device_name,
-                system_device_name,
-                meeting_name,
-            )
-            .await
-        }
-    };
+    // Single code path regardless of which device names were supplied.
+    //
+    // This previously branched to start_recording_with_meeting_name when both
+    // names were None, which resolved devices using different rules and ignored
+    // the microphone capture flag entirely. The explicit-device path now resolves
+    // system defaults itself, so it fully subsumes that behaviour — and, crucially,
+    // there is now exactly one place that decides whether a mic is opened.
+    let recording_result = audio::recording_commands::start_recording_with_devices_and_meeting(
+        app.clone(),
+        mic_device_name,
+        system_device_name,
+        meeting_name,
+        capture_microphone,
+    )
+    .await;
 
     match recording_result {
         Ok(_) => {

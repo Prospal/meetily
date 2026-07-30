@@ -39,6 +39,12 @@ export interface CustomOpenAIConfig {
 export interface RecordingPreferences {
   preferred_mic_device: string | null;
   preferred_system_device: string | null;
+  /**
+   * Whether a microphone stream is opened at all. `false` = system audio only.
+   * Independent of preferred_mic_device: a null device means "system default",
+   * never "no microphone".
+   */
+  capture_microphone: boolean;
 }
 
 /**

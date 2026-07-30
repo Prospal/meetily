@@ -12,6 +12,8 @@ export interface RecordingPreferences {
   file_format: string;
   preferred_mic_device: string | null;
   preferred_system_device: string | null;
+  /** false = record system audio only, no microphone stream is opened. */
+  capture_microphone: boolean;
 }
 
 interface RecordingSettingsProps {
@@ -24,7 +26,8 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
     auto_save: true,
     file_format: 'mp4',
     preferred_mic_device: null,
-    preferred_system_device: null
+    preferred_system_device: null,
+    capture_microphone: true
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);

@@ -61,20 +61,26 @@ export class RecordingService {
 
   /**
    * Start recording with device configuration and meeting name
-   * @param micDeviceName - Microphone device name (null for default)
-   * @param systemDeviceName - System audio device name (null for none)
+   * @param micDeviceName - Microphone device name (null resolves the system default)
+   * @param systemDeviceName - System audio device name (null resolves the system default)
    * @param meetingName - Meeting name/title
+   * @param captureMicrophone - Whether to open a microphone stream at all.
+   *   `false` records system audio only. Omit/null to use the stored preference.
+   *   Note this is independent of `micDeviceName`: a null device name means
+   *   "use the default microphone", never "no microphone".
    * @returns Promise<void>
    */
   async startRecordingWithDevices(
     micDeviceName: string | null,
     systemDeviceName: string | null,
-    meetingName: string
+    meetingName: string,
+    captureMicrophone?: boolean | null
   ): Promise<void> {
     return invoke('start_recording_with_devices_and_meeting', {
       mic_device_name: micDeviceName,
       system_device_name: systemDeviceName,
-      meeting_name: meetingName
+      meeting_name: meetingName,
+      capture_microphone: captureMicrophone ?? null
     });
   }
 
